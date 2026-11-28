@@ -513,23 +513,14 @@ object Speaker {
         val earOnly = btOn && !muted && silent
         // בלוטוס: ההקראה נוצרת לקובץ ומנוגנת ישירות על האוזנייה (ולא על הרמקול)
         val useEar = btOn && ((ring && p.btVoiceRoute) || earOnly)
+        // בלוטוס מחובר + הוגדר "גם ברמקול": עותק של ההכרזה או ההודעה יושמע ברמקול הטלפון, במקביל לאוזנייה.
+        // לא בשקט/רטט (שם רק האוזנייה). נעשה לפני הענף של האוזנייה, כדי שיעבוד גם כשערוץ השיחה דלוק.
+        if (p.btAlsoSpeaker && btOn && !silent) {
+            startSpeakerCopy(ctx, t, item, text, session)
+        }
         if (useEar) {
             speakToEar(ctx, t, item, ring && p.btVoiceRoute)
             return
-        }
-        // בלוטוס מחובר + הוגדר "גם ברמקול": מכינים עותק של ההכרזה שיושמע ברמקול הטלפון
-        if (ring && p.btAlsoSpeaker && btOn) {
-            try {
-                val dir = ctx.cacheDir
-                dir.listFiles()?.filter { it.name.startsWith("spk_") }?.forEach { it.delete() }
-                val f = File(dir, "spk_${counter}.wav")
-                val fid = "f${counter++}"
-                val copy = Job(item, false) { if (session == ringSession) playOnPhoneSpeaker(ctx, f) }
-                track(fid, copy, startTimeout(item))
-                val rr = t.synthesizeToFile(text, Bundle(), f, fid)
-                if (rr != TextToSpeech.SUCCESS) untrack(fid)
-            } catch (_: Exception) {
-            }
         }
         val id = "u${counter++}"
         try {
@@ -793,27 +784,91 @@ object Speaker {
         }
     }
 
-    /** מנגן קובץ הקראה דרך הרמקול של הטלפון עצמו, גם כשבלוטוס מחובר */
-    private fun playOnPhoneSpeaker(ctx: Context, file: File) {
+    /** יוצר עותק של ההכרזה לקובץ, ובסיום היצירה מנגן אותו ברמקול הטלפון */
+    private fun startSpeakerCopy(ctx: Context, t: TextToSpeech, item: Item, text: String, session: Int) {
         try {
-            if (!file.exists() || file.length() < 100) return
+            val dir = ctx.cacheDir
+            dir.listFiles()?.filter { it.name.startsWith("spk_") }?.forEach { it.delete() }
+            val f = File(dir, "spk_${counter}.wav")
+            val fid = "f${counter++}"
+            val copy = Job(item, false) { if (!item.ring || session == ringSession) playOnPhoneSpeaker(ctx, f) }
+            track(fid, copy, startTimeout(item))
+            val rr = t.synthesizeToFile(text, Bundle(), f, fid)
+            if (rr != TextToSpeech.SUCCESS) {
+                untrack(fid)
+                d("⚠ יצירת עותק לרמקול נכשלה (קוד $rr)")
+            }
+        } catch (e: Exception) {
+            d("⚠ שגיאה ביצירת עותק לרמקול: ${e.message}")
+        }
+    }
+
+    /**
+     * מנגן קובץ הקראה דרך הרמקול של הטלפון עצמו, גם כשבלוטוס מחובר.
+     * לא מנגן אם הטלפון על שקט/רטט. כל תוצאה נרשמת ביומן, כדי שאפשר יהיה לראות אם הרמקול הופעל בפועל.
+     */
+    private fun playOnPhoneSpeaker(ctx: Context, file: File) {
+        var mp: MediaPlayer? = null
+        var watchdog: Runnable? = null
+        fun end(problem: String?) {
+            watchdog?.let { main.removeCallbacks(it) }
+            watchdog = null
+            try {
+                mp?.release()
+            } catch (_: Exception) {
+            }
+            mp = null
+            if (problem != null) d(problem)
+        }
+        try {
+            if (!file.exists() || file.length() < 100) {
+                d("⚠ עותק הרמקול ריק - לא מנגן ברמקול")
+                return
+            }
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+                d("הטלפון על שקט/רטט - לא מנגן ברמקול")
+                return
+            }
             val dev = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return
-            val mp = MediaPlayer()
-            mp.setAudioAttributes(
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (dev == null) {
+                d("⚠ לא נמצא רמקול מובנה - לא מנגן ברמקול")
+                return
+            }
+            val player = MediaPlayer()
+            mp = player
+            player.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            mp.setDataSource(file.absolutePath)
-            mp.setOnCompletionListener { it.release() }
-            mp.setOnErrorListener { m, _, _ -> m.release(); true }
-            mp.prepare()
-            mp.setPreferredDevice(dev)
-            mp.start()
-        } catch (_: Exception) {
+            player.setDataSource(file.absolutePath)
+            player.setOnCompletionListener { end(null) }
+            player.setOnErrorListener { _, what, extra ->
+                end("⚠ שגיאת ניגון ברמקול (what=$what, extra=$extra)")
+                true
+            }
+            player.prepare()
+            val accepted = player.setPreferredDevice(dev)
+            if (!accepted) {
+                // לא מנגנים: בלי ניתוב לרמקול ההכרזה הייתה נשמעת שוב באוזנייה
+                end("⚠ המערכת דחתה ניתוב לרמקול הטלפון - לא מנגן ברמקול")
+                return
+            }
+            player.start()
+            d("מנגן ברמקול הטלפון")
+            val dur = try {
+                player.duration
+            } catch (_: Exception) {
+                0
+            }
+            val r = Runnable { end("⚠ הניגון ברמקול לא הסתיים - משחרר") }
+            watchdog = r
+            main.postDelayed(r, (if (dur > 0) dur else 10_000) + 4_000L)
+        } catch (e: Exception) {
+            end("⚠ שגיאה בניגון ברמקול: ${e.message}")
         }
     }
 

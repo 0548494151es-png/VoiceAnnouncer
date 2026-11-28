@@ -34,7 +34,10 @@ class CallReceiver : BroadcastReceiver() {
                 if (number.isNullOrBlank()) {
                     // לפעמים המספר מגיע בשידור השני. אם עד 2.5 שניות לא הגיע - כנראה מספר חסוי
                     // (ואם Truecaller יזהה בינתיים, יוקרא השם שלו)
-                    if (!announced && fallback == null) scheduleFallback(app, 2500)
+                    if (!announced && fallback == null) {
+                        // אם Truecaller יכול לזהות - מחכים קצת יותר, כדי שלא יוכרז "לא מוכר" ואז השם
+                        scheduleFallback(app, if (TruecallerBridge.canHelp(app)) 3500 else 2500)
+                    }
                     return
                 }
                 if (number == lastNumber && (announced || fallback != null)) return
@@ -66,6 +69,7 @@ class CallReceiver : BroadcastReceiver() {
                 ringing = false
                 announced = false
                 contactAnnounced = false
+                lastText = null
                 lastNumber = null
                 tcName = null
                 cancelFallback()
@@ -99,6 +103,7 @@ class CallReceiver : BroadcastReceiver() {
         private var announced = false
         private var contactAnnounced = false
         private var lastNumber: String? = null
+        private var lastText: String? = null
         private var tcName: String? = null
         private var fallback: Runnable? = null
 
@@ -119,7 +124,10 @@ class CallReceiver : BroadcastReceiver() {
         /** מכריז (או מתחיל מחדש עם נוסח חדש). לא עושה כלום אם מותר לא להקריא כרגע (שקט וכו'). */
         private fun announce(app: Context, text: String) {
             if (!Speaker.allowed(app)) return
+            // אותו נוסח כבר מוכרז: לא מתחילים מחדש (מונע הכרזה כפולה כשמגיעים שני שידורי צלצול)
+            if (announced && text == lastText) return
             announced = true
+            lastText = text
             Speaker.startRinging(app, text)
         }
 

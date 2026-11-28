@@ -37,6 +37,22 @@ object TruecallerBridge {
         "button", "btn", "action", "status", "time", "timer", "badge", "subtitle", "hint"
     )
 
+    /**
+     * שמות מדינות באנגלית (Truecaller מציג מדינה כשאין שם). שמות שהם גם שמות פרטיים ושם בעברית לא נחסמים.
+     */
+    private val countryNames: Set<String> by lazy {
+        val out = HashSet<String>()
+        try {
+            for (code in java.util.Locale.getISOCountries()) {
+                out.add(java.util.Locale("", code).getDisplayCountry(java.util.Locale.ENGLISH).lowercase())
+            }
+        } catch (_: Exception) {
+        }
+        out.add("israel")
+        out.removeAll(setOf("", "jordan", "georgia", "chad", "india"))
+        out
+    }
+
     class Cand(val text: String, val id: String)
 
     fun installed(ctx: Context): Boolean = try {
@@ -88,6 +104,7 @@ object TruecallerBridge {
         val low = s.lowercase()
         if (low.contains("truecaller")) return null
         if (low in notNames) return null
+        if (low in countryNames) return null // שם מדינה, לא שם מתקשר
         if (s.contains('•') || s.contains('·') || s.contains('|')) return null // שורת מיקום / ספק
         return s
     }

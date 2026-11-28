@@ -51,7 +51,7 @@ class Prefs(ctx: Context) {
 
     /** כשמחובר בלוטוס: להכריז על המתקשר גם ברמקול של הטלפון (בנוסף לאוזניה/רמקול הבלוטוס) */
     var btAlsoSpeaker: Boolean
-        get() = b("btAlsoSpeaker", false)
+        get() = b("btAlsoSpeaker", true)
         set(v) = putB("btAlsoSpeaker", v)
 
     /** עוצמת הצלצול המקורית בזמן שהצלצול מונמך להכרזה (0 = אין הנמכה פעילה). נשמר כדי לשחזר גם אם התהליך נהרג באמצע. */
