@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
@@ -114,6 +115,7 @@ object Speaker {
     }
 
     private fun restoreMedia(ctx: Context) {
+        abandonFocus(ctx)
         val saved = mediaSaved
         if (saved < 0) return
         mediaSaved = -1
@@ -227,6 +229,63 @@ object Speaker {
         }
     }
 
+    // ---- פוקוס שמע + אבחון ----
+    private var focusReq: AudioFocusRequest? = null
+
+    /** מבקש פוקוס שמע להקראה (מונע מהמערכת / אפליקציה אחרת לחתוך או להשתיק אותה). התוצאה נרשמת ביומן. */
+    private fun requestFocus(am: AudioManager): String {
+        return try {
+            if (focusReq == null) {
+                focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { change -> d("פוקוס שמע השתנה: $change") }
+                    .build()
+            }
+            when (am.requestAudioFocus(focusReq!!)) {
+                AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> "ניתן"
+                AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> "נדחה"
+                else -> "נדחה (נכשל)"
+            }
+        } catch (e: Throwable) {
+            "שגיאה: ${e.message}"
+        }
+    }
+
+    private fun abandonFocus(ctx: Context) {
+        val r = focusReq ?: return
+        try {
+            (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(r)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** תמונת מצב של השמע ברגע ההכרזה, כדי לראות ביומן למה לא נשמע */
+    private fun audioSnapshot(am: AudioManager, focus: String): String {
+        fun v(st: Int) = try { "${am.getStreamVolume(st)}/${am.getStreamMaxVolume(st)}" } catch (_: Throwable) { "?" }
+        val mode = when (am.mode) {
+            AudioManager.MODE_NORMAL -> "רגיל"
+            AudioManager.MODE_RINGTONE -> "צלצול"
+            AudioManager.MODE_IN_CALL -> "בשיחה"
+            AudioManager.MODE_IN_COMMUNICATION -> "תקשורת"
+            else -> "${am.mode}"
+        }
+        val ringer = when (am.ringerMode) {
+            AudioManager.RINGER_MODE_NORMAL -> "רגיל"
+            AudioManager.RINGER_MODE_VIBRATE -> "רטט"
+            else -> "שקט"
+        }
+        @Suppress("DEPRECATION")
+        val a2dp = am.isBluetoothA2dpOn
+        return "אודיו: מצב=$mode צלצול=$ringer | מדיה=${v(AudioManager.STREAM_MUSIC)} " +
+            "צלצול=${v(AudioManager.STREAM_RING)} נגישות=${v(10)} התראות=${v(AudioManager.STREAM_NOTIFICATION)} | " +
+            "פוקוס=$focus | A2DP=$a2dp SCO=${am.isBluetoothScoOn} רמקול=${am.isSpeakerphoneOn} מדיה-פעילה=${am.isMusicActive}"
+    }
+
     // ---- השתקת צלצול זמנית ----
     private var muted = false
     private var savedMode = AudioManager.RINGER_MODE_NORMAL
@@ -282,7 +341,7 @@ object Speaker {
             try {
                 t.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -546,7 +605,9 @@ object Speaker {
             onDone?.invoke()
             return
         }
+        val focusResult = requestFocus(am)
         raiseMedia(ctx)
+        d(audioSnapshot(am, focusResult))
         t.setPitch(p.pitch)
         t.setSpeechRate(rate ?: p.rate)
         applyVoice(t, p.voice)
@@ -568,7 +629,7 @@ object Speaker {
         try {
             t.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -731,7 +792,7 @@ object Speaker {
                 AudioAttributes.Builder()
                     .setUsage(
                         if (voice) AudioAttributes.USAGE_VOICE_COMMUNICATION
-                        else AudioAttributes.USAGE_MEDIA
+                        else AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
                     )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
@@ -882,7 +943,7 @@ object Speaker {
             mp = player
             player.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
