@@ -14,6 +14,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 /** מסך הגדרות של הקראת המסך (כפתור צף, תרגום, גודל, שקיפות ומהירות). */
 class ScreenReaderSettingsActivity : Activity() {
@@ -136,6 +137,25 @@ class ScreenReaderSettingsActivity : Activity() {
         }
         root.addView(button("החזר את הכפתור למיקום ברירת המחדל") {
             ScreenPrefs.resetPos(this)
+        })
+
+        root.addView(text("דילוג חכם על חלקים קבועים", 18f, true, purple))
+        root.addView(switchRow("דלג על שעה, שורת מצב, סרגל כתובת וכותרות שחוזרות", ScreenPrefs.smartSkip(this)) {
+            ScreenPrefs.setSmartSkip(this, it)
+        })
+        root.addView(
+            text(
+                "האפליקציה מדלגת מיד על שורת המצב, השעה וסרגל הכתובת של הדפדפן. בנוסף היא לומדת בכל אפליקציה: " +
+                    "טקסט שמופיע באותו מקום בדפים שונים נחשב קבוע, ומשלב מסוים כבר לא יוקרא. " +
+                    "בהקראות הראשונות באפליקציה חדשה ייתכן שעוד יוקראו כותרות. נשמרים רק מספרי זיהוי, לא הטקסט עצמו.",
+                13f,
+                false,
+                Color.parseColor("#555555")
+            )
+        )
+        root.addView(button("אפס את מה שנלמד") {
+            ScreenPrefs.resetLearning(this)
+            Toast.makeText(this, "הלמידה אופסה", Toast.LENGTH_SHORT).show()
         })
 
         root.addView(text("קריאה ותרגום", 18f, true, purple))

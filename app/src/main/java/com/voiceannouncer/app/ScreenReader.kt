@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -84,6 +85,73 @@ object ScreenPrefs {
     fun resetPos(ctx: Context) {
         val s = sp(ctx)
         s.edit().remove("scrX").remove("scrY").putInt("scrReset", s.getInt("scrReset", 0) + 1).apply()
+    }
+
+    /** דילוג חכם על חלקים קבועים (שורת מצב, שעה, סרגל כתובת, כותרות שחוזרות) */
+    fun smartSkip(ctx: Context): Boolean = sp(ctx).getBoolean("scrSmart", true)
+    fun setSmartSkip(ctx: Context, v: Boolean) {
+        sp(ctx).edit().putBoolean("scrSmart", v).apply()
+    }
+
+    private fun learnKey(pkg: String): String = "scrL_" + pkg.replace(Regex("[^A-Za-z0-9_.]"), "_")
+
+    /** מה שנלמד על אפליקציה: כמה פעמים כל פריט הופיע בדפים שונים, ופרטי הדפים האחרונים. נשמרים רק מספרי גיבוב, לא טקסט. */
+    class Learn(val counts: LinkedHashMap<Int, Int>, val pages: ArrayList<Int>)
+
+    fun loadLearn(ctx: Context, pkg: String): Learn {
+        val counts = LinkedHashMap<Int, Int>()
+        val pages = ArrayList<Int>()
+        try {
+            val raw = sp(ctx).getString(learnKey(pkg), null)
+            if (raw != null) {
+                val parts = raw.split("\n")
+                if (parts.isNotEmpty() && parts[0].isNotBlank()) {
+                    for (x in parts[0].split(",")) x.trim().toIntOrNull()?.let { pages.add(it) }
+                }
+                if (parts.size > 1 && parts[1].isNotBlank()) {
+                    for (x in parts[1].split(",")) {
+                        val kv = x.split("=")
+                        if (kv.size != 2) continue
+                        val k = kv[0].trim().toIntOrNull() ?: continue
+                        val v = kv[1].trim().toIntOrNull() ?: continue
+                        counts[k] = v
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return Learn(counts, pages)
+    }
+
+    fun saveLearn(ctx: Context, pkg: String, l: Learn) {
+        try {
+            // מגבילים את הגודל: קודם מוחקים פריטים שנראו רק פעם אחת, מהישנים לחדשים
+            if (l.counts.size > 500) {
+                val iter1 = l.counts.entries.iterator()
+                while (iter1.hasNext() && l.counts.size > 400) {
+                    if (iter1.next().value <= 1) iter1.remove()
+                }
+                val iter2 = l.counts.entries.iterator()
+                while (iter2.hasNext() && l.counts.size > 500) {
+                    iter2.next()
+                    iter2.remove()
+                }
+            }
+            val sb = StringBuilder()
+            sb.append(l.pages.joinToString(","))
+            sb.append("\n")
+            sb.append(l.counts.entries.joinToString(",") { it.key.toString() + "=" + it.value })
+            sp(ctx).edit().putString(learnKey(pkg), sb.toString()).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** מוחק את כל מה שהאפליקציה למדה על חלקים קבועים */
+    fun resetLearning(ctx: Context) {
+        val s = sp(ctx)
+        val e = s.edit()
+        for (k in s.all.keys) if (k.startsWith("scrL_")) e.remove(k)
+        e.apply()
     }
 
     /** האם שירות הנגישות של הקראת המסך מופעל בהגדרות הטלפון */
@@ -603,13 +671,92 @@ class ScreenReaderService : AccessibilityService() {
         }
     }
 
+    /** פריט טקסט מהמסך, עם מיקום ומזהה, כדי שאפשר יהיה לזהות מה קבוע ומה משתנה */
+    private class Item(
+        val text: String,
+        val left: Int, val top: Int, val right: Int, val bottom: Int,
+        val id: String, val pkg: String
+    )
+
+    private val clockRe = Regex("^\\d{1,2}[:.]\\d{2}(\\s?[AaPp][Mm])?$")
+    private val barIds = listOf(
+        "url_bar", "urlbar", "location_bar", "toolbar_url", "url_view", "tab_switcher",
+        "tab_count", "status_bar", "statusbar", "navigation_bar", "clock"
+    )
+
+    private fun statusBarHeightPx(): Int {
+        val dm = resources.displayMetrics
+        return try {
+            val rid = resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (rid > 0) resources.getDimensionPixelSize(rid) else (24 * dm.density).toInt()
+        } catch (_: Exception) {
+            (24 * dm.density).toInt()
+        }
+    }
+
+    /** חלקים שהם תמיד "מסגרת" ולא תוכן: שורת המצב של המערכת, שעה, סרגל כתובת של דפדפן */
+    private fun isChrome(it: Item, screenH: Int, statusH: Int): Boolean {
+        if (it.pkg == "com.android.systemui") return true
+        if (it.bottom <= statusH) return true
+        if (it.top < screenH * 0.12f && clockRe.matches(it.text)) return true
+        if (it.top < screenH * 0.25f && it.id.isNotEmpty()) {
+            val low = it.id.lowercase(Locale.ROOT)
+            if (barIds.any { k -> low.contains(k) }) return true
+        }
+        return false
+    }
+
+    private fun sigOf(it: Item): Int {
+        var h = it.text.hashCode()
+        h = 31 * h + it.left
+        h = 31 * h + it.top
+        h = 31 * h + it.right
+        h = 31 * h + it.bottom
+        return h
+    }
+
     private fun collectScreenText(): List<String> {
         val root = findRoot() ?: return emptyList()
-        val raw = ArrayList<String>()
-        walk(root, 0, raw, intArrayOf(2500))
+        val pkg = root.packageName?.toString() ?: ""
+        val items = ArrayList<Item>()
+        walk(root, 0, items, intArrayOf(2500))
+
+        var chosen: List<Item> = items
+        if (ScreenPrefs.smartSkip(this) && items.isNotEmpty()) {
+            val dm = resources.displayMetrics
+            val statusH = statusBarHeightPx()
+            val kept = items.filter { !isChrome(it, dm.heightPixels, statusH) }
+            chosen = kept
+            if (pkg.isNotEmpty() && kept.isNotEmpty()) {
+                val learn = ScreenPrefs.loadLearn(this, pkg)
+                val sigs = kept.map { sigOf(it) }
+                // פריט שהופיע באותו מקום ועם אותו טקסט לפחות ב-2 דפים שונים נחשב קבוע
+                val fresh = ArrayList<Item>()
+                for (i in kept.indices) {
+                    if ((learn.counts[sigs[i]] ?: 0) < 2) fresh.add(kept[i])
+                }
+                val totalChars = kept.sumOf { it.text.length }
+                val freshChars = fresh.sumOf { it.text.length }
+                // רשת ביטחון: אם כמעט הכול נראה קבוע (למשל דף שנקרא שוב), מקריאים הכול
+                chosen = if (fresh.isEmpty() || freshChars * 4 < totalChars) kept else fresh
+
+                // לומדים רק מדפים שונים, כדי שקריאה חוזרת של אותו דף לא תהפוך אותו כולו לקבוע
+                val pageHash = sigs.toSet().hashCode()
+                if (!learn.pages.contains(pageHash)) {
+                    for (sg in sigs.toSet()) {
+                        val c = learn.counts[sg] ?: 0
+                        learn.counts[sg] = if (c >= 50) 50 else c + 1
+                    }
+                    learn.pages.add(pageHash)
+                    while (learn.pages.size > 6) learn.pages.removeAt(0)
+                    ScreenPrefs.saveLearn(this, pkg, learn)
+                }
+            }
+        }
+
         val out = ArrayList<String>()
-        for (s in raw) {
-            val t = s.replace(Regex("\\s+"), " ").trim()
+        for (item in chosen) {
+            val t = item.text.replace(Regex("\\s+"), " ").trim()
             if (t.isEmpty()) continue
             if (out.isNotEmpty() && out[out.size - 1] == t) continue
             out.add(t)
@@ -617,7 +764,7 @@ class ScreenReaderService : AccessibilityService() {
         return out
     }
 
-    private fun walk(n: AccessibilityNodeInfo, depth: Int, out: MutableList<String>, budget: IntArray) {
+    private fun walk(n: AccessibilityNodeInfo, depth: Int, out: MutableList<Item>, budget: IntArray) {
         if (budget[0] <= 0 || depth > 70) return
         budget[0]--
         if (!n.isVisibleToUser) return
@@ -625,7 +772,16 @@ class ScreenReaderService : AccessibilityService() {
         val txt = n.text?.toString()?.trim().orEmpty()
         val desc = n.contentDescription?.toString()?.trim().orEmpty()
         val t = if (txt.isNotEmpty()) txt else if (n.childCount == 0) desc else ""
-        if (t.isNotEmpty() && t.any { it.isLetterOrDigit() }) out.add(t)
+        if (t.isNotEmpty() && t.any { it.isLetterOrDigit() }) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            out.add(
+                Item(
+                    t, r.left, r.top, r.right, r.bottom,
+                    n.viewIdResourceName ?: "", n.packageName?.toString() ?: ""
+                )
+            )
+        }
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
             walk(c, depth + 1, out, budget)
