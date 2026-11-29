@@ -66,8 +66,14 @@ class Prefs(ctx: Context) {
 
     /** עוצמת הצלצול בזמן שיחה נכנסת (רמה במערכת). 0 = לא לשנות. */
     var callRingVol: Int
-        get() = sp.getInt("callRingVol", 2).coerceIn(0, 30)
-        set(v) = sp.edit().putInt("callRingVol", v.coerceIn(0, 30)).apply()
+        get() {
+            // מיגרציה חד-פעמית: ברירת המחדל החדשה היא 10 (במקום 2 הישן)
+            if (!sp.getBoolean("callRingVolV2", false)) {
+                sp.edit().putInt("callRingVol", 10).putBoolean("callRingVolV2", true).apply()
+            }
+            return sp.getInt("callRingVol", 10).coerceIn(0, 30)
+        }
+        set(v) = sp.edit().putInt("callRingVol", v.coerceIn(0, 30)).putBoolean("callRingVolV2", true).apply()
 
     /** גיבוי עוצמת המדיה המקורית בזמן הכרזה (0 = אין). לשחזור אם התהליך נהרג באמצע. */
     var mediaBackup: Int

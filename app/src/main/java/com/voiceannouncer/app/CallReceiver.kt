@@ -30,6 +30,7 @@ class CallReceiver : BroadcastReceiver() {
             TelephonyManager.EXTRA_STATE_RINGING -> {
                 if (!prefs.calls) return
                 ringing = true
+                Speaker.guardCallRing(app)
                 val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
                 if (number.isNullOrBlank()) {
                     // לפעמים המספר מגיע בשידור השני. אם עד 2.5 שניות לא הגיע - כנראה מספר חסוי

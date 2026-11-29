@@ -149,6 +149,48 @@ object Speaker {
         }
     }
 
+    /**
+     * שומר שעוצמת הצלצול לא תרד בזמן שיחה נכנסת: קובע אותה מיד כשהשיחה מתחילה לצלצל
+     * (בלי לחכות לזיהוי השם) ובודק שוב כל שנייה במשך כ-10 שניות, למקרה שהמערכת
+     * (חיבור אוזנייה, אפליקציה אחרת) מורידה אותה מיד אחרי.
+     */
+    fun guardCallRing(ctx: Context) {
+        val a = ctx.applicationContext
+        app = a
+        applyCallRing(a)
+        startRingGuard()
+    }
+
+    private var guardCount = 0
+    private val ringGuard = object : Runnable {
+        override fun run() {
+            val a = app ?: return
+            if (guardCount++ >= 10) return
+            try {
+                if (!muted) {
+                    val p = Prefs(a)
+                    val am = a.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+                    val target = p.callRingVol.coerceIn(1, max)
+                    if (p.callRingVol > 0 && am.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
+                        am.getStreamVolume(AudioManager.STREAM_RING) in 1 until target
+                    ) {
+                        applyCallRing(a)
+                        d("עוצמת הצלצול ירדה מעצמה - הועלתה בחזרה ל-$target")
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            main.postDelayed(this, 1_000L)
+        }
+    }
+
+    private fun startRingGuard() {
+        guardCount = 0
+        main.removeCallbacks(ringGuard)
+        main.postDelayed(ringGuard, 1_000L)
+    }
+
     private fun restoreCallRing(ctx: Context) {
         val saved = callRingSaved
         if (saved < 0) return
@@ -910,6 +952,7 @@ object Speaker {
         val session = ++ringSession
         ringActive = true
         applyCallRing(a)
+        startRingGuard()
         d("התחלת הכרזה: \"$text\" | חזרות=${if (p.repeatForever) "∞" else p.repeatCount.toString()} השתקה=${p.muteRing}")
         val total = if (p.repeatForever) Int.MAX_VALUE else p.repeatCount
         val gapMs = p.repeatGapSec * 1000L
@@ -940,6 +983,7 @@ object Speaker {
         ringActive = false
         ringRunnable?.let { main.removeCallbacks(it) }
         ringRunnable = null
+        main.removeCallbacks(ringGuard)
         pending.removeAll { it.ring }
         // בקשות הכרזה שעדיין ממתינות למנוע כבר לא רלוונטיות (אין צורך בשעון עצר עליהן)
         for (id in ArrayList(inflight.keys)) {
