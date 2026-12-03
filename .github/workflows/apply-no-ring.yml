@@ -1,0 +1,75 @@
+name: Apply no-ring fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          root = "app/src/main/"
+          src = root + "java/com/voiceannouncer/app/"
+
+          # 1. הגרסה שלא נוגעת בעוצמות מחליפה את הקבצים הישנים
+          for n in ("Speaker", "Prefs", "MainActivity"):
+              new = src + n + " (1).kt"
+              if os.path.exists(new):
+                  os.replace(new, src + n + ".kt")
+          if os.path.exists(src + "AnnounceAudio (2).kt"):
+              os.remove(src + "AnnounceAudio (2).kt")
+
+          def edit(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              if new in s:
+                  return
+              if s.count(old) != 1:
+                  sys.exit("לא נמצא המקום לתיקון: " + path + " : " + old)
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+
+          sp = src + "Speaker.kt"
+          # 2. בזמן שיחה לא מבקשים פוקוס שמע, כי הוא עלול להנמיך את הצלצול
+          edit(sp, "val focusResult = requestFocus(am)",
+               'val focusResult = if (ring || ringActive) "לא מבוקש בשיחה" else requestFocus(am)')
+          edit(sp, "fun guardCallRing(ctx: Context) {\n        app = ctx.applicationContext\n",
+               "fun guardCallRing(ctx: Context) {\n        app = ctx.applicationContext\n        abandonFocus(ctx)\n")
+
+          # 3. הסרת הרשאת 'נא לא להפריע'
+          mf = root + "AndroidManifest.xml"
+          lines = open(mf, encoding="utf-8").read().split("\n")
+          lines = [l for l in lines if "ACCESS_NOTIFICATION_POLICY" not in l and "נדרש כדי להשתיק את הצלצול" not in l]
+          open(mf, "w", encoding="utf-8").write("\n".join(lines))
+
+          # 4. בדיקה: אסור שיישאר קוד שמשנה עוצמה או מצב צלצול
+          import re
+          bad = re.compile(r"setStreamVolume|adjustStreamVolume|adjustVolume|adjustSuggestedStreamVolume|setStreamMute|setRingerMode|setInterruptionFilter|ringerMode\s*=[^=]")
+          for f in os.listdir(src):
+              if f.endswith(".kt") and bad.search(open(src + f, encoding="utf-8").read()):
+                  sys.exit("נשאר קוד שמשנה עוצמה: " + f)
+          PY
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "אין שינויים"
+          else
+            git commit -m "בלי נגיעה בצלצולים ובעוצמות"
+            git push origin HEAD:main
+          fi
+
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run "Build APK" --ref main
