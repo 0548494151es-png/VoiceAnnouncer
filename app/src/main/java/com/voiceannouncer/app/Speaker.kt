@@ -20,7 +20,6 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import java.io.File
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * מנוע ההקראה. אובייקט יחיד שחי כל עוד התהליך חי. תמיד נקרא מה-thread הראשי.
@@ -77,156 +76,34 @@ object Speaker {
     private var ringRunnable: Runnable? = null
     private var ringSession = 0
 
-    // ---- עוצמות: הקראה (מדיה) וצלצול בזמן שיחה ----
+    // ---- עוצמה ----
+    // האפליקציה לא משנה, מעלה, מנמיכה או מחזירה שום עוצמה במערכת.
+    // ההכרזה מושמעת בערוץ המדיה, ועוצמתו נקבעת פעם אחת ידנית בטלפון.
+    // מחוון עוצמת ההכרזה באפליקציה רק מנמיך את הנגן עצמו (0-100%), בלי לגעת בעוצמת המערכת.
     private var ringActive = false
-    private var mediaSaved = -1
-    private var mediaApplied = -1
-    private var callRingSaved = -1
-    private var callRingApplied = -1
-    private val mediaRestoreCheck = object : Runnable {
+    private val focusRelease = object : Runnable {
         override fun run() {
             val a = app ?: return
             if (inflight.isNotEmpty() || pending.isNotEmpty() || ringActive || earPlayer != null) {
                 main.postDelayed(this, 2_000L)
             } else {
-                restoreMedia(a)
+                abandonFocus(a)
             }
         }
     }
 
-    /** מעלה את עוצמת המדיה לעוצמת ההקראה שנבחרה בהגדרות, ומחזיר אותה אחרי שההקראה נגמרת */
-    private fun raiseMedia(ctx: Context) {
-        try {
-            val p = Prefs(ctx)
-            if (p.announceVol <= 0) return
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val target = (max * p.announceVol / 100f).roundToInt().coerceIn(1, max)
-            if (mediaSaved < 0) {
-                mediaSaved = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                p.mediaBackup = mediaSaved.coerceAtLeast(1)
-            }
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-            mediaApplied = target
-            main.removeCallbacks(mediaRestoreCheck)
-            main.postDelayed(mediaRestoreCheck, 4_000L)
-        } catch (_: Throwable) {
-        }
+    /** מקדם ההנמכה של הנגן, 0.0-1.0, לפי המחוון בהגדרות */
+    private fun gain(ctx: Context): Float = Prefs(ctx).announceGain.coerceIn(0, 100) / 100f
+
+    private fun scheduleFocusRelease() {
+        main.removeCallbacks(focusRelease)
+        main.postDelayed(focusRelease, 4_000L)
     }
 
-    private fun restoreMedia(ctx: Context) {
-        abandonFocus(ctx)
-        val saved = mediaSaved
-        if (saved < 0) return
-        mediaSaved = -1
-        try {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            // אם המשתמש שינה את העוצמה ידנית בינתיים - לא דורסים
-            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == mediaApplied) {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0)
-            }
-        } catch (_: Throwable) {
-        }
-        Prefs(ctx).mediaBackup = 0
-    }
-
-    /** בשיחה נכנסת: קובע את עוצמת הצלצול לפי ההגדרות (רק במצב צלצול רגיל, ולא כשהעוצמה 0) */
-    private fun applyCallRing(ctx: Context) {
-        try {
-            val p = Prefs(ctx)
-            if (p.callRingVol <= 0) return
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-            val cur = am.getStreamVolume(AudioManager.STREAM_RING)
-            if (cur <= 0) return
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_RING)
-            val target = p.callRingVol.coerceIn(1, max)
-            if (callRingSaved < 0) {
-                callRingSaved = cur
-                p.callRingBackup = cur
-            }
-            am.setStreamVolume(AudioManager.STREAM_RING, target, 0)
-            callRingApplied = target
-        } catch (_: Throwable) {
-        }
-    }
-
-    /**
-     * שומר שעוצמת הצלצול לא תרד בזמן שיחה נכנסת: קובע אותה מיד כשהשיחה מתחילה לצלצל
-     * (בלי לחכות לזיהוי השם) ובודק שוב כל שנייה במשך כ-10 שניות, למקרה שהמערכת
-     * (חיבור אוזנייה, אפליקציה אחרת) מורידה אותה מיד אחרי.
-     */
+    /** נקרא בתחילת צלצול. לא נוגע בעוצמות. רק זוכר את ההקשר. */
     fun guardCallRing(ctx: Context) {
-        val a = ctx.applicationContext
-        app = a
-        applyCallRing(a)
-        startRingGuard()
-    }
-
-    private var guardCount = 0
-    private val ringGuard = object : Runnable {
-        override fun run() {
-            val a = app ?: return
-            if (guardCount++ >= 10) return
-            try {
-                if (!muted) {
-                    val p = Prefs(a)
-                    val am = a.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    val max = am.getStreamMaxVolume(AudioManager.STREAM_RING)
-                    val target = p.callRingVol.coerceIn(1, max)
-                    if (p.callRingVol > 0 && am.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
-                        am.getStreamVolume(AudioManager.STREAM_RING) in 1 until target
-                    ) {
-                        applyCallRing(a)
-                        d("עוצמת הצלצול ירדה מעצמה - הועלתה בחזרה ל-$target")
-                    }
-                }
-            } catch (_: Throwable) {
-            }
-            main.postDelayed(this, 1_000L)
-        }
-    }
-
-    private fun startRingGuard() {
-        guardCount = 0
-        main.removeCallbacks(ringGuard)
-        main.postDelayed(ringGuard, 1_000L)
-    }
-
-    private fun restoreCallRing(ctx: Context) {
-        val saved = callRingSaved
-        if (saved < 0) return
-        callRingSaved = -1
-        try {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL &&
-                am.getStreamVolume(AudioManager.STREAM_RING) == callRingApplied
-            ) {
-                am.setStreamVolume(AudioManager.STREAM_RING, saved, 0)
-            }
-        } catch (_: Throwable) {
-        }
-        Prefs(ctx).callRingBackup = 0
-    }
-
-    /** אם התהליך נהרג כשהעוצמות היו משונות - משחזרים אותן */
-    private fun recoverVolumes(ctx: Context) {
-        if (ringActive) return
-        try {
-            val p = Prefs(ctx)
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (mediaSaved < 0 && p.mediaBackup > 0) {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, p.mediaBackup, 0)
-                p.mediaBackup = 0
-            }
-            if (callRingSaved < 0 && p.callRingBackup > 0) {
-                if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-                    am.setStreamVolume(AudioManager.STREAM_RING, p.callRingBackup, 0)
-                }
-                p.callRingBackup = 0
-            }
-        } catch (_: Throwable) {
-        }
+        app = ctx.applicationContext
+        abandonFocus(ctx)
     }
 
     // ---- פוקוס שמע + אבחון ----
@@ -239,7 +116,7 @@ object Speaker {
                 focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -286,12 +163,6 @@ object Speaker {
             "פוקוס=$focus | A2DP=$a2dp SCO=${am.isBluetoothScoOn} רמקול=${am.isSpeakerphoneOn} מדיה-פעילה=${am.isMusicActive}"
     }
 
-    // ---- השתקת צלצול זמנית ----
-    private var muted = false
-    private var savedMode = AudioManager.RINGER_MODE_NORMAL
-    private var savedVol = 0
-    private val safetyUnmute = Runnable { app?.let { unmuteRing(it) } }
-
     private val listener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
             main.post { started(utteranceId) }
@@ -323,7 +194,6 @@ object Speaker {
         if (tts != null) return
         val a = ctx.applicationContext
         app = a
-        recoverRing(a)
         val gen = ++engineGen
         tts = TextToSpeech(a) { status ->
             main.post { onEngineReady(a, gen, status) }
@@ -341,7 +211,7 @@ object Speaker {
             try {
                 t.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -605,15 +475,15 @@ object Speaker {
             onDone?.invoke()
             return
         }
-        val focusResult = requestFocus(am)
-        raiseMedia(ctx)
+        val focusResult = if (ring || ringActive) "לא מבוקש בשיחה" else requestFocus(am)
+        scheduleFocusRelease()
         d(audioSnapshot(am, focusResult))
         t.setPitch(p.pitch)
         t.setSpeechRate(rate ?: p.rate)
         applyVoice(t, p.voice)
         val item = Item(text, rate, ring, force, onDone, session, attempt)
         // בלוטוס + שקט/רטט: מקריאים רק באוזנייה, ובשום אופן לא ברמקול הטלפון
-        val earOnly = btOn && !muted && silent
+        val earOnly = btOn && silent
         // בלוטוס: ההקראה נוצרת לקובץ ומנוגנת ישירות על האוזנייה (ולא על הרמקול)
         val useEar = btOn && ((ring && p.btVoiceRoute) || earOnly)
         // בלוטוס מחובר + הוגדר "גם ברמקול": עותק של ההכרזה או ההודעה יושמע ברמקול הטלפון, במקביל לאוזנייה.
@@ -629,7 +499,7 @@ object Speaker {
         try {
             t.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -637,7 +507,7 @@ object Speaker {
         }
         track(id, Job(item, true) { onDone?.invoke() }, startTimeout(item))
         val r = try {
-            t.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+            t.speak(text, TextToSpeech.QUEUE_ADD, Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, gain(ctx)) }, id)
         } catch (_: Throwable) {
             TextToSpeech.ERROR
         }
@@ -792,12 +662,13 @@ object Speaker {
                 AudioAttributes.Builder()
                     .setUsage(
                         if (voice) AudioAttributes.USAGE_VOICE_COMMUNICATION
-                        else AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+                        else AudioAttributes.USAGE_MEDIA
                     )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
             mp.setDataSource(file.absolutePath)
+            app?.let { val g = gain(it); mp.setVolume(g, g) }
             mp.setOnCompletionListener {
                 d("ההקראה באוזנייה הסתיימה")
                 lastOk = SystemClock.elapsedRealtime()
@@ -880,8 +751,8 @@ object Speaker {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         return when {
             !p.enabled -> "האפליקציה כבויה"
-            !muted && !bluetoothConnected(am) && am.ringerMode != AudioManager.RINGER_MODE_NORMAL -> "הטלפון על שקט/רטט"
-            !muted && !bluetoothConnected(am) && am.getStreamVolume(AudioManager.STREAM_RING) == 0 -> "עוצמת צלצול 0"
+            !bluetoothConnected(am) && am.ringerMode != AudioManager.RINGER_MODE_NORMAL -> "הטלפון על שקט/רטט"
+            !bluetoothConnected(am) && am.getStreamVolume(AudioManager.STREAM_RING) == 0 -> "עוצמת צלצול 0"
             p.btOnly && !bluetoothConnected(am) -> "מוגדר 'רק בבלוטוס' ואין בלוטוס"
             else -> null
         }
@@ -943,11 +814,12 @@ object Speaker {
             mp = player
             player.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
             player.setDataSource(file.absolutePath)
+            player.setVolume(gain(ctx), gain(ctx))
             player.setOnCompletionListener { end(null) }
             player.setOnErrorListener { _, what, extra ->
                 end("⚠ שגיאת ניגון ברמקול (what=$what, extra=$extra)")
@@ -1012,13 +884,10 @@ object Speaker {
         val p = Prefs(a)
         val session = ++ringSession
         ringActive = true
-        applyCallRing(a)
-        startRingGuard()
-        d("התחלת הכרזה: \"$text\" | חזרות=${if (p.repeatForever) "∞" else p.repeatCount.toString()} השתקה=${p.muteRing}")
+        d("התחלת הכרזה: \"$text\" | חזרות=${if (p.repeatForever) "∞" else p.repeatCount.toString()} עוצמת הכרזה=${p.announceGain}%")
         val total = if (p.repeatForever) Int.MAX_VALUE else p.repeatCount
         val gapMs = p.repeatGapSec * 1000L
         val rate = p.callRate
-        val doMute = allowMute && p.muteRing
         var n = 0
 
         fun round() {
@@ -1026,9 +895,7 @@ object Speaker {
             // עברו לשקט / רטט באמצע הצלצול - מפסיקים את ההכרזות
             if (!force && !allowed(a)) return
             n++
-            if (doMute) muteRing(a)
             speakInternal(a, text, rate, true, force, session) {
-                if (doMute) unmuteRing(a)
                 if (session == ringSession && n < total) {
                     val r = Runnable { round() }
                     ringRunnable = r
@@ -1044,7 +911,6 @@ object Speaker {
         ringActive = false
         ringRunnable?.let { main.removeCallbacks(it) }
         ringRunnable = null
-        main.removeCallbacks(ringGuard)
         pending.removeAll { it.ring }
         // בקשות הכרזה שעדיין ממתינות למנוע כבר לא רלוונטיות (אין צורך בשעון עצר עליהן)
         for (id in ArrayList(inflight.keys)) {
@@ -1061,11 +927,7 @@ object Speaker {
         }
         earPlayer = null
         app?.let {
-            unmuteRing(it)
-            // שחזור הצלצול אחרי שה-unmute סיים (כדי לא להתנגש איתו). אם התחילה שיחה חדשה בינתיים - מדלגים
-            main.postDelayed({ if (!ringActive) restoreCallRing(it) }, 450L)
-            main.removeCallbacks(mediaRestoreCheck)
-            main.postDelayed(mediaRestoreCheck, 1_500L)
+            scheduleFocusRelease()
             stopSco(it.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
         }
     }
@@ -1078,92 +940,12 @@ object Speaker {
         false
     }
 
-    /**
-     * הנמכת הצלצול בזמן ההכרזה. לא מורידים ל-0: בהרבה מכשירים ירידה ל-0 הופכת את הטלפון
-     * למצב רטט, הצלצול נעלם ולא תמיד חוזר, ואז האפליקציה חושבת שהטלפון על שקט ומפסיקה להקריא.
-     * לכן מנמיכים למינימום (1) ומחזירים את העוצמה המקורית מיד אחרי ההכרזה.
-     * העוצמה המקורית נשמרת בהגדרות, כדי שגם אם התהליך נהרג באמצע אפשר יהיה לשחזר.
-     */
-    private fun muteRing(ctx: Context) {
-        if (muted) return
-        try {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-            val vol = am.getStreamVolume(AudioManager.STREAM_RING)
-            if (vol <= 1) return
-            savedMode = am.ringerMode
-            savedVol = vol
-            Prefs(ctx).ringBackup = vol
-            muted = true
-            am.setStreamVolume(AudioManager.STREAM_RING, 1, 0)
-            // רשת ביטחון: אם משהו משתבש, הצלצול חוזר לבד אחרי 20 שניות
-            main.removeCallbacks(safetyUnmute)
-            main.postDelayed(safetyUnmute, 20_000)
-        } catch (_: Exception) {
-            unmuteRing(ctx)
-        }
-    }
-
-    private fun unmuteRing(ctx: Context) {
-        if (!muted) return
-        muted = false
-        main.removeCallbacks(safetyUnmute)
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val mode = savedMode
-        val vol = savedVol
-        restoreRing(am, mode, vol)
-        // לפעמים המערכת מתעלמת מהשחזור הראשון - בודקים ומנסים שוב
-        main.postDelayed({
-            try {
-                if (!muted && vol > 0 && am.getStreamVolume(AudioManager.STREAM_RING) != vol &&
-                    Prefs(ctx).ringBackup > 0
-                ) {
-                    restoreRing(am, mode, vol)
-                }
-            } catch (_: Exception) {
-            }
-            if (!muted) Prefs(ctx).ringBackup = 0
-        }, 300)
-    }
-
-    private fun restoreRing(am: AudioManager, mode: Int, vol: Int) {
-        try {
-            if (am.ringerMode != mode) am.ringerMode = mode
-        } catch (_: Exception) {
-        }
-        try {
-            if (vol > 0) am.setStreamVolume(AudioManager.STREAM_RING, vol, 0)
-        } catch (_: Exception) {
-        }
-    }
-
-    /**
-     * אם התהליך נהרג כשהצלצול היה מונמך, העוצמה נשארת על המינימום והאפליקציה חושבת שהטלפון שקט.
-     * כאן משחזרים את העוצמה המקורית, אבל רק אם העוצמה עדיין נמוכה (כלומר המשתמש לא שינה אותה בינתיים).
-     */
-    fun recoverRing(ctx: Context) {
-        if (muted) return
-        recoverVolumes(ctx)
-        try {
-            val p = Prefs(ctx)
-            val backup = p.ringBackup
-            if (backup <= 0) return
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val stuck = am.ringerMode != AudioManager.RINGER_MODE_NORMAL ||
-                am.getStreamVolume(AudioManager.STREAM_RING) <= 1
-            if (stuck) restoreRing(am, AudioManager.RINGER_MODE_NORMAL, backup)
-            p.ringBackup = 0
-        } catch (_: Exception) {
-        }
-    }
-
     /** האם מותר להקריא כרגע לפי ההגדרות */
     fun allowed(ctx: Context): Boolean {
         val p = Prefs(ctx)
         if (!p.enabled) return false
-        recoverRing(ctx)
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (!muted && isSilent(am) && !bluetoothConnected(am)) return false
+        if (isSilent(am) && !bluetoothConnected(am)) return false
         if (p.btOnly && !bluetoothConnected(am)) return false
         return true
     }

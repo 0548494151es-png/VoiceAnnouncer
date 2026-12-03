@@ -44,46 +44,18 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("callRate", 1.0f)
         set(v) = sp.edit().putFloat("callRate", v).apply()
 
-    /** להשתיק את הצלצול בזמן ההכרזה בלבד, ולהחזיר אותו מיד אחריה */
-    var muteRing: Boolean
-        get() = b("muteRing", true)
-        set(v) = putB("muteRing", v)
-
     /** כשמחובר בלוטוס: להכריז על המתקשר גם ברמקול של הטלפון (בנוסף לאוזניה/רמקול הבלוטוס) */
     var btAlsoSpeaker: Boolean
         get() = b("btAlsoSpeaker", true)
         set(v) = putB("btAlsoSpeaker", v)
 
-    /** עוצמת הצלצול המקורית בזמן שהצלצול מונמך להכרזה (0 = אין הנמכה פעילה). נשמר כדי לשחזר גם אם התהליך נהרג באמצע. */
-    var ringBackup: Int
-        get() = sp.getInt("ringBackup", 0)
-        set(v) = sp.edit().putInt("ringBackup", v).apply()
-
-    /** עוצמת ההקראה (שם מתקשר והודעות), באחוזים מעוצמת המדיה המקסימלית. 0 = לא לשנות. */
-    var announceVol: Int
-        get() = sp.getInt("announceVol", 80).coerceIn(0, 100)
-        set(v) = sp.edit().putInt("announceVol", v.coerceIn(0, 100)).apply()
-
-    /** עוצמת הצלצול בזמן שיחה נכנסת (רמה במערכת). 0 = לא לשנות. */
-    var callRingVol: Int
-        get() {
-            // מיגרציה חד-פעמית: ברירת המחדל החדשה היא 10 (במקום 2 הישן)
-            if (!sp.getBoolean("callRingVolV2", false)) {
-                sp.edit().putInt("callRingVol", 10).putBoolean("callRingVolV2", true).apply()
-            }
-            return sp.getInt("callRingVol", 10).coerceIn(0, 30)
-        }
-        set(v) = sp.edit().putInt("callRingVol", v.coerceIn(0, 30)).putBoolean("callRingVolV2", true).apply()
-
-    /** גיבוי עוצמת המדיה המקורית בזמן הכרזה (0 = אין). לשחזור אם התהליך נהרג באמצע. */
-    var mediaBackup: Int
-        get() = sp.getInt("mediaBackup", 0)
-        set(v) = sp.edit().putInt("mediaBackup", v).apply()
-
-    /** גיבוי עוצמת הצלצול המקורית בזמן שיחה נכנסת (0 = אין). */
-    var callRingBackup: Int
-        get() = sp.getInt("callRingBackup", 0)
-        set(v) = sp.edit().putInt("callRingBackup", v).apply()
+    /**
+     * מחוון עוצמת הכרזה, 0-100%, ברירת מחדל 100%. משמש רק להנמכה יחסית לעוצמת המדיה שנקבעה בטלפון.
+     * האפליקציה לא נוגעת בעוצמות של המערכת בשום מצב.
+     */
+    var announceGain: Int
+        get() = sp.getInt("announceGain", 100).coerceIn(0, 100)
+        set(v) = sp.edit().putInt("announceGain", v.coerceIn(0, 100)).apply()
 
     /** אפליקציות נוספות (תזכורות וכו') שהמשתמש אישר להקריא. ברירת מחדל: אף אחת. */
     var readApps: Set<String>

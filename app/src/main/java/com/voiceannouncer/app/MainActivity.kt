@@ -124,13 +124,7 @@ private fun Screen(tick: Int) {
     var repeatForever by remember { mutableStateOf(prefs.repeatForever) }
     var gapSec by remember { mutableIntStateOf(prefs.repeatGapSec) }
     var callRate by remember { mutableStateOf(prefs.callRate) }
-    var announceVol by remember { mutableIntStateOf(prefs.announceVol.coerceAtLeast(10)) }
-    var callRingVol by remember { mutableIntStateOf(prefs.callRingVol.coerceAtLeast(1)) }
-    val ringMax = remember {
-        ((ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager)
-            .getStreamMaxVolume(android.media.AudioManager.STREAM_RING)).coerceAtLeast(2)
-    }
-    var muteRing by remember { mutableStateOf(prefs.muteRing) }
+    var announceGain by remember { mutableIntStateOf(prefs.announceGain) }
     var btAlsoSpeaker by remember { mutableStateOf(prefs.btAlsoSpeaker) }
     var btVoiceRoute by remember { mutableStateOf(prefs.btVoiceRoute) }
     var readApps by remember { mutableStateOf(prefs.readApps) }
@@ -262,11 +256,6 @@ private fun Screen(tick: Int) {
                         )
                     )
                 }
-                if (muteRing) {
-                    PermRow("השתקת הצלצול בזמן ההכרזה ('נא לא להפריע')", dndOk, "אשר") {
-                        ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-                    }
-                }
                 if (tcEnabled) {
                     PermRow("זיהוי מתקשר ב-Truecaller (שירות נגישות)", tcAccOk, "פתח") {
                         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -363,11 +352,6 @@ private fun Screen(tick: Int) {
             // ---- הכרזת שיחות ----
             SectionCard("הכרזת שיחות", "📞", Teal) {
                 ToggleRow(
-                    "להשתיק את הצלצול בזמן ההכרזה",
-                    "הצלצול נחתך רק בזמן שהשם מוקרא, ואחרי זה ממשיך",
-                    muteRing, Teal
-                ) { muteRing = it; prefs.muteRing = it }
-                ToggleRow(
                     "לזהות מתקשרים גם לפי Truecaller",
                     "מי שלא שמור באנשי הקשר ו-Truecaller מזהה: מקריא את השם שלה, במקום מספר או 'מספר חסוי'",
                     tcEnabled, Pink
@@ -410,23 +394,19 @@ private fun Screen(tick: Int) {
                     colors = SliderDefaults.colors(thumbColor = Pink, activeTrackColor = Pink)
                 )
 
-                Text("עוצמת ההקראה (שם מתקשר והודעות): $announceVol%", fontSize = 14.sp)
+                Text("עוצמת הכרזה (שם מתקשר והודעות): $announceGain%", fontSize = 14.sp)
                 Slider(
-                    value = announceVol.toFloat(),
+                    value = announceGain.toFloat(),
                     onValueChange = {
-                        announceVol = ((it / 5f).roundToInt() * 5).coerceIn(10, 100)
-                        prefs.announceVol = announceVol
+                        announceGain = ((it / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        prefs.announceGain = announceGain
                     },
-                    valueRange = 10f..100f,
+                    valueRange = 0f..100f,
                     colors = SliderDefaults.colors(thumbColor = Blue, activeTrackColor = Blue)
                 )
-                Text("עוצמת הצלצול בזמן שיחה נכנסת: $callRingVol מתוך $ringMax", fontSize = 14.sp)
-                Slider(
-                    value = callRingVol.toFloat(),
-                    onValueChange = { callRingVol = it.roundToInt().coerceIn(1, ringMax); prefs.callRingVol = callRingVol },
-                    valueRange = 1f..ringMax.toFloat(),
-                    steps = (ringMax - 2).coerceAtLeast(0),
-                    colors = SliderDefaults.colors(thumbColor = Orange, activeTrackColor = Orange)
+                Text(
+                    "ההכרזה מושמעת בערוץ המדיה. עוצמת המדיה נקבעת פעם אחת בטלפון, והאפליקציה לא משנה שום עוצמה. המחוון רק מנמיך אם ההכרזה חזקה מדי.",
+                    fontSize = 12.sp, color = Color.Gray
                 )
 
                 Text("מהירות הכרזה: ${"%.2f".format(callRate)}", fontSize = 14.sp)
