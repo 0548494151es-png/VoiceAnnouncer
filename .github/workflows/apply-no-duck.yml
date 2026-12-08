@@ -1,0 +1,45 @@
+name: Apply no-duck fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply
+        run: |
+          python3 - <<'PY'
+          import sys
+          path = "app/src/main/java/com/voiceannouncer/app/Speaker.kt"
+          old = 'val focusResult = if (ring || ringActive) "לא מבוקש בשיחה" else requestFocus(am)'
+          new = 'val focusResult = "לא מבוקש" // לא מבקשים מהרדיו או מהמדיה להנמיך'
+          s = open(path, encoding="utf-8").read()
+          if new not in s:
+              if s.count(old) != 1:
+                  sys.exit("לא נמצא המקום לתיקון: " + path)
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+          PY
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "אין שינויים"
+          else
+            git commit -m "הקראה בלי להנמיך את הרדיו"
+            git push origin HEAD:main
+          fi
+
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run "Build APK" --ref main
