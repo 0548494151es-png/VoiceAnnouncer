@@ -475,7 +475,7 @@ object Speaker {
             onDone?.invoke()
             return
         }
-        val focusResult = if (ring || ringActive) "לא מבוקש בשיחה" else requestFocus(am)
+        val focusResult = "לא מבוקש" // לא מבקשים מהרדיו או מהמדיה להנמיך
         scheduleFocusRelease()
         d(audioSnapshot(am, focusResult))
         t.setPitch(p.pitch)
