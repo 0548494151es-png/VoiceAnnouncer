@@ -612,6 +612,7 @@ object Speaker {
         }
         startSco(am)
         var tries = 0
+        val maxTries = 60 // 12 שניות
         fun check() {
             if (ring && session != ringSession) {
                 finish()
@@ -628,11 +629,27 @@ object Speaker {
                         if (ring && session != ringSession) finish() else playOn(file, sco, true, finish)
                     }, 600)
                 }
-            } else if (++tries < 30) {
+            } else if (++tries < maxTries) {
+                // אחרי 3 שניות בלי חיבור - מפעילים את ערוץ השיחה מחדש
+                if (tries == 15) {
+                    try {
+                        am.stopBluetoothSco()
+                        am.startBluetoothSco()
+                        d("ערוץ השיחה לא עלה - מפעיל מחדש")
+                    } catch (_: Exception) {
+                    }
+                }
                 main.postDelayed({ check() }, 200)
             } else {
-                fail("ערוץ השיחה לאוזנייה לא התחבר תוך 6 שניות - לא מקריא (כדי לא לשמוע ברמקול) | ${headsetState(am).detail}")
-                finish()
+                // לא מוותרים: אם יש ערוץ מדיה (A2DP) באוזנייה, מקריאים דרכו (עדיין לא ברמקול)
+                val a2dp = findOut(am, false)
+                if (a2dp != null) {
+                    d("ערוץ השיחה לא התחבר תוך 12 שניות - מקריא דרך ערוץ המדיה באוזנייה")
+                    playOn(file, a2dp, false, finish)
+                } else {
+                    fail("ערוץ השיחה לאוזנייה לא התחבר תוך 12 שניות - לא מקריא (כדי לא לשמוע ברמקול) | ${headsetState(am).detail}")
+                    finish()
+                }
             }
         }
         check()

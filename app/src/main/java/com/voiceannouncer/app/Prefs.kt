@@ -44,18 +44,25 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("callRate", 1.0f)
         set(v) = sp.edit().putFloat("callRate", v).apply()
 
+    /** להשתיק את הצלצול בזמן ההכרזה בלבד, ולהחזיר אותו מיד אחריה */
+    var muteRing: Boolean
+        get() = b("muteRing", true)
+        set(v) = putB("muteRing", v)
+
+    /** לאיזו עוצמה הצלצול יורד בזמן שהשם מוקרא (ברירת מחדל 3). ניתן לשינוי במסך ההגדרות. */
+    var ringDuckLevel: Int
+        get() = sp.getInt("ringDuckLevel", 3).coerceAtLeast(1)
+        set(v) = sp.edit().putInt("ringDuckLevel", v.coerceAtLeast(1)).apply()
+
     /** כשמחובר בלוטוס: להכריז על המתקשר גם ברמקול של הטלפון (בנוסף לאוזניה/רמקול הבלוטוס) */
     var btAlsoSpeaker: Boolean
-        get() = b("btAlsoSpeaker", true)
+        get() = b("btAlsoSpeaker", false)
         set(v) = putB("btAlsoSpeaker", v)
 
-    /**
-     * מחוון עוצמת הכרזה, 0-100%, ברירת מחדל 100%. משמש רק להנמכה יחסית לעוצמת המדיה שנקבעה בטלפון.
-     * האפליקציה לא נוגעת בעוצמות של המערכת בשום מצב.
-     */
-    var announceGain: Int
-        get() = sp.getInt("announceGain", 100).coerceIn(0, 100)
-        set(v) = sp.edit().putInt("announceGain", v.coerceIn(0, 100)).apply()
+    /** עוצמת הצלצול המקורית בזמן שהצלצול מונמך להכרזה (0 = אין הנמכה פעילה). נשמר כדי לשחזר גם אם התהליך נהרג באמצע. */
+    var ringBackup: Int
+        get() = sp.getInt("ringBackup", 0)
+        set(v) = sp.edit().putInt("ringBackup", v).apply()
 
     /** אפליקציות נוספות (תזכורות וכו') שהמשתמש אישר להקריא. ברירת מחדל: אף אחת. */
     var readApps: Set<String>
